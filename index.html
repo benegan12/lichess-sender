@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lichess Sender</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e9eaec,#141517);--card:light-dark(#f6f6f7,#1d1f22);--ink:light-dark(#111,#eceef0);--mute:light-dark(#5a5d63,#a0a4ab);--line:light-dark(#cfd1d5,#33363b);--acc:#ff4f00;--ok:light-dark(#1d7a3a,#5fd38a);--bad:light-dark(#c4161c,#ff6b6b)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:980px;margin:0 auto;padding:22px 16px 40px;display:grid;gap:16px}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.05;margin:0}
+h1 b{color:var(--acc)}
+h2{font-size:18px;margin:0 0 8px}
+p{margin:6px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+label{display:block;font-size:14px;color:var(--mute);margin:10px 0 4px}
+input[type=password],input[type=text],select,textarea{width:100%;font:16px system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 10px}
+textarea{min-height:110px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace}
+button{font:500 15px system-ui,sans-serif;min-height:44px;padding:0 16px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+button.go{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:700}
+button:disabled{opacity:.5;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.note{font-size:14px;color:var(--mute)}
+.ok{color:var(--ok)}.bad{color:var(--bad)}
+a{color:var(--acc)}
+table{width:100%;border-collapse:collapse;font-size:15px;margin-top:8px}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:13px;color:var(--mute);font-weight:500}
+#log{margin:8px 0 0;padding-left:18px;font-size:15px}
+#log li{margin:3px 0}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:10px;text-align:center;color:var(--mute);font-size:14px;margin-top:8px}
+.drop.over{border-color:var(--acc)}
+details{margin-top:12px}summary{cursor:pointer;min-height:32px;font-size:15px}
+</style>
+</head>
+<body>
+<main>
+  <h1>Lichess <b>Sender</b></h1>
+  <p class="note">Companion to the Screenshot to PGN tool. It runs only in this browser and talks straight to lichess.org with your own token. Nothing goes anywhere else.</p>
+
+  <section class="card">
+    <h2>1. Your Lichess account</h2>
+    <div id="loginBox">
+      <p>Log in with your Lichess account. Lichess asks you to allow study access once; you stay logged in on this device for about a year.</p>
+      <div class="btns"><button id="login" class="go">Log in with Lichess</button><button id="logout" hidden>Log out</button></div>
+    </div>
+    <details id="tokBox">
+      <summary>Use a personal token instead</summary>
+      <p class="note">Needed only when this page is opened as a file on your computer.</p>
+      <p><a href="https://lichess.org/account/oauth/token/create?scopes[]=study:read&scopes[]=study:write&description=Screenshot+to+PGN+sender" target="_blank" rel="noopener">Create a Lichess token with study access</a></p>
+      <label for="tok">Lichess token</label>
+      <input id="tok" type="password" autocomplete="off" placeholder="lip_…">
+      <div class="btns"><button id="connect">Connect with token</button><button id="forget">Forget token</button></div>
+    </details>
+    <p id="who" class="note"></p>
+  </section>
+
+  <section class="card">
+    <h2>2. Your studies</h2>
+    <p class="note">Copy this list into the Screenshot to PGN tool (Where each category goes, then Your Lichess studies) so study names always match.</p>
+    <table><thead><tr><th>Study</th><th>ID</th></tr></thead><tbody id="studies"></tbody></table>
+    <div class="btns"><button id="reload" disabled>Reload studies</button><button id="copyList" disabled>Copy study list for the tool</button></div>
+  </section>
+
+  <section class="card">
+    <h2>3. Send</h2>
+    <p id="fromTool" class="ok" hidden></p>
+    <label for="batch">Send list (filled in automatically when you come from the tool; you can also paste it or drop send-list.json)</label>
+    <textarea id="batch" placeholder='{"kind":"s2p-batch",...}'></textarea>
+    <div class="drop" id="drop">Drop send-list.json here</div>
+    <label for="vis">New studies are created as</label>
+    <select id="vis"><option value="private">Private (only you)</option><option value="unlisted">Unlisted (anyone with the link)</option><option value="public">Public</option></select>
+    <table><thead><tr><th>Target in the list</th><th>Lichess study</th><th>Chapters</th></tr></thead><tbody id="plan"></tbody></table>
+    <div class="btns"><button id="send" class="go" disabled>Send</button><button id="stop" hidden>Stop</button></div>
+    <ol id="log" aria-live="polite"></ol>
+  </section>
+</main>
+<script>
+{
+const API = 'https://lichess.org';
+const $ = id => document.getElementById(id);
+let token = '', user = null, studies = [], plan = [], stopFlag = false;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const CLIENT_ID = 'screenshot-to-pgn';
+const REDIRECT = location.origin + location.pathname;
+const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} } };
+token = store.get('s2p.lichessToken') || '';
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const fromB64url = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+async function inflate(bytes) { const st = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')); return await new Response(st).text(); }
+if (location.protocol === 'file:') { $('loginBox').hidden = true; $('tokBox').open = true; }
+
+$('login').onclick = async () => {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const st = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  store.set('s2p.pkce', JSON.stringify({ verifier, state: st }));
+  if ($('batch').value.trim()) store.set('s2p.pendingBatch', $('batch').value);
+  const q = new URLSearchParams({ response_type: 'code', client_id: CLIENT_ID, redirect_uri: REDIRECT, code_challenge_method: 'S256', code_challenge: challenge, scope: 'study:read study:write', state: st });
+  location.href = API + '/oauth?' + q;
+};
+$('logout').onclick = async () => {
+  try { await fetch(API + '/api/token', { method: 'DELETE', headers: { Authorization: 'Bearer ' + token } }); } catch {}
+  store.set('s2p.lichessToken', null); token = ''; user = null; studies = []; $('studies').textContent = '';
+  $('who').textContent = 'Logged out.'; $('who').className = 'note'; $('logout').hidden = true; $('login').hidden = false; buildPlan();
+};
+async function finishLogin() {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('code') && !q.has('error')) return false;
+  history.replaceState(null, '', REDIRECT);
+  const saved = JSON.parse(store.get('s2p.pkce') || 'null'); store.set('s2p.pkce', null);
+  if (q.has('error') || !saved || saved.state !== q.get('state')) { $('who').textContent = 'Login was cancelled or did not complete. Press Log in with Lichess to try again.'; $('who').className = 'bad'; return false; }
+  const r = await fetch(API + '/api/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'authorization_code', code: q.get('code'), code_verifier: saved.verifier, redirect_uri: REDIRECT, client_id: CLIENT_ID }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) { $('who').textContent = 'Lichess did not complete the login (' + (j.error_description || j.error || r.status) + ').'; $('who').className = 'bad'; return false; }
+  token = j.access_token; store.set('s2p.lichessToken', token);
+  return true;
+}
+async function readHash() {
+  const m = location.hash.match(/^#b=([A-Za-z0-9_-]+)$/);
+  if (m) {
+    try { $('batch').value = await inflate(fromB64url(m[1])); store.set('s2p.pendingBatch', $('batch').value); } catch { $('who').textContent = 'The send list in the link could not be read.'; }
+    history.replaceState(null, '', REDIRECT);
+  } else if (store.get('s2p.pendingBatch')) $('batch').value = store.get('s2p.pendingBatch');
+  const b = readBatch(); if (b) { $('fromTool').hidden = false; $('fromTool').textContent = `${b.chapters.length} chapter${b.chapters.length === 1 ? '' : 's'} ready from the Screenshot to PGN tool.`; }
+}
+$('tok').value = location.protocol === 'file:' ? token : '';
+
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, { ...opts, headers: { Authorization: 'Bearer ' + token, ...(opts.headers || {}) } });
+  if (res.status === 429) { log('Lichess asked us to slow down; waiting a minute…'); await sleep(61000); return api(path, opts); }
+  return res;
+}
+function form(obj) { const f = new URLSearchParams(); for (const [k, v] of Object.entries(obj)) if (v != null && v !== '') f.set(k, v); return { method: 'POST', body: f, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }; }
+async function ndjson(res) { return (await res.text()).split('\n').filter(l => l.trim()).map(l => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); }
+function log(msg, cls) { const li = document.createElement('li'); if (cls) li.className = cls; li.textContent = msg; $('log').append(li); return li; }
+function link(li, url, text) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; a.textContent = text; li.append(' ', a); }
+
+$('connect').onclick = async () => {
+  token = $('tok').value.trim();
+  if (!/^[A-Za-z0-9_]+$/.test(token)) { $('who').textContent = 'That does not look like a Lichess token.'; $('who').className = 'bad'; return; }
+  store.set('s2p.lichessToken', token);
+  await connect();
+};
+$('forget').onclick = () => { store.set('s2p.lichessToken', null); token = ''; user = null; $('tok').value = ''; $('who').textContent = 'Token forgotten. You can also revoke it on lichess.org (Preferences, API access tokens).'; $('who').className = 'note'; refresh(); };
+
+async function connect() {
+  $('who').textContent = 'Connecting…'; $('who').className = 'note';
+  try {
+    const r = await api('/api/account');
+    if (!r.ok) { if (r.status === 401) store.set('s2p.lichessToken', null); throw new Error(r.status === 401 ? 'Your Lichess login has expired or was revoked.' : 'Lichess answered ' + r.status + '.'); }
+    user = await r.json();
+    $('who').textContent = 'Logged in as ' + user.username + '.'; $('who').className = 'ok';
+    $('login').hidden = true; $('logout').hidden = false;
+    await loadStudies();
+  } catch (e) { user = null; $('who').textContent = (e.message || 'Could not reach lichess.org.') + ' Log in again.'; $('who').className = 'bad'; $('login').hidden = false; $('logout').hidden = true; }
+  refresh();
+}
+async function loadStudies() {
+  const own = await ndjson(await api('/api/study/by/' + encodeURIComponent(user.username)));
+  let mem = [];
+  try { const r = await api('/api/study/member'); if (r.ok) mem = await ndjson(r); } catch {}
+  const seen = new Set(); studies = [];
+  for (const s of [...own, ...mem]) if (s && s.id && !seen.has(s.id)) { seen.add(s.id); studies.push({ id: s.id, name: s.name || s.id }); }
+  studies.sort((a, b) => a.name.localeCompare(b.name));
+  const tb = $('studies'); tb.textContent = '';
+  for (const s of studies) { const tr = document.createElement('tr'); const a = document.createElement('td'); const b = document.createElement('td'); a.textContent = s.name; b.textContent = s.id; tr.append(a, b); tb.append(tr); }
+  buildPlan();
+}
+$('reload').onclick = () => user && loadStudies().then(refresh);
+$('copyList').onclick = async () => {
+  const txt = studies.map(s => JSON.stringify({ id: s.id, name: s.name })).join('\n');
+  try { await navigator.clipboard.writeText(txt); $('who').textContent = `Copied ${studies.length} studies. Paste them into the tool.`; }
+  catch { const t = $('batch'); t.value = txt; t.select(); $('who').textContent = 'Copy was blocked; the list is in the box below, selected. Press Ctrl+C.'; }
+};
+
+// ---------- the send list ----------
+function readBatch() {
+  try { const b = JSON.parse($('batch').value); if (b?.kind === 's2p-batch' && Array.isArray(b.chapters)) return b; } catch {}
+  return null;
+}
+$('batch').oninput = buildPlan;
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = async e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) { $('batch').value = await f.text(); buildPlan(); } };
+
+function buildPlan() {
+  const b = readBatch(); plan = [];
+  const tb = $('plan'); tb.textContent = '';
+  if (!b) { refresh(); return; }
+  const groups = new Map();
+  for (const c of b.chapters) for (const s of c.studies || []) {
+    const key = (s.id || '') + '|' + String(s.name || '').trim().toLowerCase();
+    if (!groups.has(key)) groups.set(key, { target: s, chapters: [] });
+    groups.get(key).chapters.push(c);
+  }
+  for (const g of groups.values()) {
+    const match = studies.find(s => s.id === g.target.id) || studies.find(s => s.name.trim().toLowerCase() === String(g.target.name).trim().toLowerCase());
+    const row = { name: String(g.target.name || 'Inbox').slice(0, 100), choice: match ? match.id : 'new', chapters: g.chapters };
+    plan.push(row);
+    const tr = document.createElement('tr');
+    const a = document.createElement('td'); a.textContent = row.name;
+    const b2 = document.createElement('td'); const sel = document.createElement('select'); sel.setAttribute('aria-label', 'Lichess study for ' + row.name);
+    const o0 = document.createElement('option'); o0.value = 'new'; o0.textContent = 'Create new study "' + row.name + '"'; sel.append(o0);
+    for (const s of studies) { const o = document.createElement('option'); o.value = s.id; o.textContent = s.name; sel.append(o); }
+    sel.value = row.choice; sel.onchange = () => { row.choice = sel.value; };
+    b2.append(sel);
+    const c = document.createElement('td'); c.textContent = row.chapters.map(x => x.name).join(', ');
+    tr.append(a, b2, c); tb.append(tr);
+  }
+  refresh();
+}
+function refresh() {
+  $('reload').disabled = !user; $('copyList').disabled = !user || !studies.length;
+  $('send').disabled = !user || !plan.length;
+}
+
+// ---------- sending ----------
+async function createStudy(name) {
+  const r = await api('/api/study', form({ name: name.length < 2 ? name + ' study' : name, visibility: $('vis').value, computer: 'everyone', explorer: 'everyone', cloneable: 'owner', shareable: 'owner', chat: 'member', sticky: 'false' }));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.id) throw new Error(j.error || 'Lichess refused to create the study (status ' + r.status + '). You can make up to 30 studies a day.');
+  return j.id;
+}
+async function removeEmptyFirstChapter(studyId) {
+  // A new study starts with an empty chapter; drop it once real chapters exist.
+  try {
+    const r = await api('/api/study/' + studyId + '.pgn'); if (!r.ok) return;
+    const games = (await r.text()).split(/\n\s*\n(?=\[)/);
+    const first = games[0] || '';
+    const url = first.match(/\[ChapterURL "https:\/\/lichess\.org\/study\/\w{8}\/(\w{8})"\]/);
+    const moves = first.replace(/\[[^\]]*\]\s*/g, '').replace(/\{[^}]*\}/g, '').trim();
+    if (url && games.length > 1 && (moves === '*' || moves === '')) await api('/api/study/' + studyId + '/' + url[1], { method: 'DELETE' });
+  } catch {}
+}
+$('send').onclick = async () => {
+  $('send').disabled = true; $('stop').hidden = false; stopFlag = false; $('log').textContent = '';
+  let ok = 0, fail = 0;
+  for (const row of plan) {
+    if (stopFlag) break;
+    let id = row.choice, created = false;
+    try {
+      if (id === 'new') {
+        const existing = studies.find(s => s.name.trim().toLowerCase() === row.name.trim().toLowerCase());
+        if (existing) id = existing.id;
+        else { id = await createStudy(row.name); created = true; studies.push({ id, name: row.name }); const li = log('Created study "' + row.name + '".', 'ok'); link(li, API + '/study/' + id, 'open'); }
+      }
+    } catch (e) { log('Study "' + row.name + '": ' + e.message, 'bad'); fail += row.chapters.length; continue; }
+    for (const c of row.chapters) {
+      if (stopFlag) break;
+      try {
+        const r = await api('/api/study/' + id + '/import-pgn', form({ pgn: c.pgn, name: String(c.name || 'Chapter').slice(0, 100), orientation: c.orientation === 'black' ? 'black' : 'white', mode: c.mode && c.mode !== 'normal' ? c.mode : '' }));
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) throw new Error(j.error || 'status ' + r.status);
+        const ch = (j.chapters || [])[0];
+        const li = log('Added "' + c.name + '" to "' + row.name + '".', 'ok'); if (ch?.id) link(li, API + '/study/' + id + '/' + ch.id, 'open');
+        ok++;
+      } catch (e) { log('Could not add "' + c.name + '" to "' + row.name + '": ' + e.message + (/64|chapter/i.test(e.message) ? ' (a study holds at most 64 chapters)' : ''), 'bad'); fail++; }
+      await sleep(1200);
+    }
+    if (created) await removeEmptyFirstChapter(id);
+  }
+  log(stopFlag ? 'Stopped.' : `Done: ${ok} chapter${ok === 1 ? '' : 's'} added` + (fail ? `, ${fail} failed.` : '.'), fail ? 'bad' : 'ok');
+  if (!fail && !stopFlag) store.set('s2p.pendingBatch', null);
+  $('stop').hidden = true; refresh(); buildPlan();
+};
+$('stop').onclick = () => { stopFlag = true; };
+
+(async () => { await readHash(); buildPlan(); if (await finishLogin() || token) await connect(); else refresh(); })();
+}
+</script>
+</body>
+</html>
